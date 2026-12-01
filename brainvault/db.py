@@ -27,11 +27,34 @@ CURSOR_QUERY_BLOB_PREFIX = "User queries in Cursor session"
 _SQLITE_CONNECT_TIMEOUT_S = 30.0
 _SQLITE_BUSY_TIMEOUT_MS = 30000
 
+# Python does not cache a failed import. Remember one sqlite-vec miss so every
+# connection does not walk sys.path again. A successful import still loads the
+# extension on each connection.
+_sqlite_vec_missing = False
+
 
 def get_db_path() -> Path:
     path = Path.home() / ".brainvault" / "memory.db"
     path.parent.mkdir(parents=True, exist_ok=True)
     return path
+
+
+def _load_sqlite_vec(conn: sqlite3.Connection) -> None:
+    """Load sqlite-vec when the optional extra is installed."""
+    global _sqlite_vec_missing
+    if _sqlite_vec_missing:
+        return
+    try:
+        import sqlite_vec
+
+        conn.enable_load_extension(True)
+        sqlite_vec.load(conn)
+        conn.enable_load_extension(False)
+    except ImportError:
+        _sqlite_vec_missing = True
+    except (AttributeError, sqlite3.OperationalError):
+        # This SQLite build cannot load extensions. Later connections may differ.
+        pass
 
 
 @contextmanager
@@ -41,15 +64,7 @@ def get_connection():
     conn.execute("PRAGMA journal_mode=WAL")
     conn.execute(f"PRAGMA busy_timeout={_SQLITE_BUSY_TIMEOUT_MS}")
     conn.execute("PRAGMA foreign_keys=ON")
-    try:
-        import sqlite_vec
-
-        conn.enable_load_extension(True)
-        sqlite_vec.load(conn)
-        conn.enable_load_extension(False)
-    except (ImportError, AttributeError, sqlite3.OperationalError):
-        # sqlite_vec not installed, or extension loading not supported on this build.
-        pass
+    _load_sqlite_vec(conn)
     try:
         yield conn
         conn.commit()
